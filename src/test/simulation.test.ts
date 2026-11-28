@@ -233,6 +233,7 @@ test('seat credentials never reach other players, and a public id cannot take a 
     // server treats it as a brand-new player, refused because the game started.
     const publicA = a.state!.you;
     const thief = new Bot({url, room, playerId: publicA, name: 'Thief'});
+    (thief as unknown as {chooseMove: () => null}).chooseMove = () => null;
     try {
       await thief.connect();
       await new Promise(r => setTimeout(r, 100));
@@ -245,9 +246,11 @@ test('seat credentials never reach other players, and a public id cannot take a 
     // The real owner still gets the same seat back with the secret.
     await a.disconnect();
     const again = new Bot({url, room, playerId: 'secret-a', name: 'A'});
+    // Without a brain: if it is A's turn it must not start playing.
+    (again as unknown as {chooseMove: () => null}).chooseMove = () => null;
     try {
       await again.connect();
-      const back = await again.waitFor(st => st.phase === 'action');
+      const back = await again.waitFor(st => st.you === publicA);
       assert.equal(back.you, publicA);
       assert.ok(
         back.players.find(p => p.id === publicA)!.cards.every(c => c.role),
