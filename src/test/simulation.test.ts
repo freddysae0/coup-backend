@@ -152,28 +152,34 @@ test('idle responders are auto-passed and absent players forfeit', async () => {
     await a.waitFor(s => s.players.length === 3);
     a.send({type: 'start'});
     const s = await a.waitFor(st => st.phase === 'action');
-    const turn = [a, b, c].find(bot => bot.opts.playerId === s.turnId)!;
+    await Promise.all(
+      [b, c].map(bot => bot.waitFor(st => st.phase === 'action')),
+    );
+    // Views only carry public ids: the id each bot joined with stays secret.
+    const idOf = (bot: Bot) => bot.state!.you;
+    const turn = [a, b, c].find(bot => idOf(bot) === s.turnId)!;
     const coinsBefore = s.players.find(p => p.id === s.turnId)!.coins;
     turn.send({type: 'action', action: 'Foreign aid'});
     const window = await turn.waitFor(st => st.phase === 'blockAction');
     assert.ok(window.deadline && window.deadline > Date.now() - 50);
     // Nobody answers: after the timeout the foreign aid resolves.
     const after = await turn.waitFor(
-      st => st.phase === 'action' && st.turnId !== turn.opts.playerId,
+      st => st.phase === 'action' && st.turnId !== idOf(turn),
     );
     assert.equal(
-      after.players.find(p => p.id === turn.opts.playerId)!.coins,
+      after.players.find(p => p.id === idOf(turn))!.coins,
       coinsBefore + 2,
     );
 
     // The next player disconnects and does not come back: they forfeit.
-    const next = [a, b, c].find(bot => bot.opts.playerId === after.turnId)!;
+    const next = [a, b, c].find(bot => idOf(bot) === after.turnId)!;
     const watcher = [a, b, c].find(bot => bot !== next)!;
+    const nextId = idOf(next);
     await next.disconnect();
     const forfeited = await watcher.waitFor(
-      st => !st.players.find(p => p.id === next.opts.playerId)!.alive,
+      st => !st.players.find(p => p.id === nextId)!.alive,
     );
-    assert.notEqual(forfeited.turnId, next.opts.playerId);
+    assert.notEqual(forfeited.turnId, nextId);
   } finally {
     await Promise.all([a, b, c].map(bot => bot.disconnect()));
     await coup.close();
@@ -198,6 +204,95 @@ test('invalid messages get an error instead of crashing the server', async () =>
     assert.ok(bot.errors.includes('Unknown message'));
   } finally {
     await bot.disconnect();
+    await coup.close();
+  }
+});
+
+test('seat credentials never reach other players, and a public id cannot take a seat', async () => {
+  const {coup, url} = await startServer();
+  const room = 'seats';
+  const a = new Bot({url, room, playerId: 'secret-a', name: 'A'});
+  const b = new Bot({url, room, playerId: 'secret-b', name: 'B'});
+  [a, b].forEach(
+    bot =>
+      ((bot as unknown as {chooseMove: () => null}).chooseMove = () => null),
+  );
+  try {
+    await a.connect();
+    await b.connect();
+    const view = await a.waitFor(st => st.players.length === 2);
+    await b.waitFor(st => st.players.length === 2);
+    a.send({type: 'start'});
+    await a.waitFor(st => st.phase === 'action');
+    const bView = await b.waitFor(st => st.phase === 'action');
+    // Nothing a player receives contains another player's secret.
+    assert.ok(!JSON.stringify(bView).includes('secret-a'));
+    assert.ok(!JSON.stringify(view).includes('secret-b'));
+
+    // B tries to sit in A's seat using A's public id from the view: the
+    // server treats it as a brand-new player, refused because the game started.
+    const publicA = a.state!.you;
+    const thief = new Bot({url, room, playerId: publicA, name: 'Thief'});
+    try {
+      await thief.connect();
+      await new Promise(r => setTimeout(r, 100));
+      assert.equal(thief.state, null);
+      assert.ok(thief.errors.some(e => /already started/.test(e)));
+    } finally {
+      await thief.disconnect();
+    }
+
+    // The real owner still gets the same seat back with the secret.
+    await a.disconnect();
+    const again = new Bot({url, room, playerId: 'secret-a', name: 'A'});
+    try {
+      await again.connect();
+      const back = await again.waitFor(st => st.phase === 'action');
+      assert.equal(back.you, publicA);
+      assert.ok(
+        back.players.find(p => p.id === publicA)!.cards.every(c => c.role),
+      );
+    } finally {
+      await again.disconnect();
+    }
+  } finally {
+    await Promise.all([a, b].map(bot => bot.disconnect()));
+    await coup.close();
+  }
+});
+
+test('inherited object keys are not accepted as actions', async () => {
+  const {coup, url} = await startServer();
+  const a = new Bot({url, room: 'proto', playerId: 'pa', name: 'A'});
+  const b = new Bot({url, room: 'proto', playerId: 'pb', name: 'B'});
+  [a, b].forEach(
+    bot =>
+      ((bot as unknown as {chooseMove: () => null}).chooseMove = () => null),
+  );
+  try {
+    await a.connect();
+    await b.connect();
+    await a.waitFor(st => st.players.length === 2);
+    a.send({type: 'start'});
+    const s = await a.waitFor(st => st.phase === 'action');
+    await b.waitFor(st => st.phase === 'action');
+    const turn = [a, b].find(bot => bot.state!.you === s.turnId)!;
+    for (const action of [
+      'constructor',
+      'toString',
+      '__proto__',
+      'hasOwnProperty',
+    ]) {
+      turn.send({type: 'action', action});
+    }
+    await new Promise(r => setTimeout(r, 150));
+    assert.equal(turn.errors.filter(e => e === 'Unknown action').length, 4);
+    assert.ok(!turn.errors.includes('Server error'));
+    const me = turn.state!.players.find(p => p.id === turn.state!.you)!;
+    assert.ok(Number.isFinite(me.coins));
+    assert.equal(turn.state!.phase, 'action');
+  } finally {
+    await Promise.all([a, b].map(bot => bot.disconnect()));
     await coup.close();
   }
 });

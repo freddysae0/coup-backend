@@ -1,12 +1,13 @@
 import http from 'http';
+import {randomUUID} from 'crypto';
 import {AddressInfo} from 'net';
 import express from 'express';
 import WebSocket, {WebSocketServer} from 'ws';
 import {CoupGame} from './game/engine';
 import {
-  ACTIONS,
   ActionType,
   GameError,
+  isActionType,
   PhaseKind,
   Role,
   ROLES,
@@ -46,6 +47,9 @@ type Session = {room?: string; playerId?: string; alive: boolean};
 
 type RoomEntry = {
   game: CoupGame;
+  /** Secret seat credential sent by the client -> public player id. */
+  seats: Map<string, string>;
+  /** Keyed by public player id. */
   sockets: Map<string, Set<WebSocket>>;
   responseTimer?: NodeJS.Timeout;
   windowKey?: string;
@@ -154,6 +158,7 @@ export function createCoupServer(opts: ServerOptions = {}) {
     if (!entry) {
       entry = {
         game: new CoupGame(room),
+        seats: new Map(),
         sockets: new Map(),
         deadline: null,
         disconnectTimers: new Map(),
@@ -231,18 +236,22 @@ export function createCoupServer(opts: ServerOptions = {}) {
       }
       if (session.room) detach(ws);
       const entry = getRoom(msg.room);
-      entry.game.join(msg.playerId, String(msg.name ?? ''));
-      const timer = entry.disconnectTimers.get(msg.playerId);
+      // The id the client sends is a secret seat credential and never leaves
+      // the server. Everybody else (and the game itself) only sees a public id.
+      const playerId = entry.seats.get(msg.playerId) ?? randomUUID();
+      entry.game.join(playerId, String(msg.name ?? ''));
+      entry.seats.set(msg.playerId, playerId);
+      const timer = entry.disconnectTimers.get(playerId);
       if (timer) {
         clearTimeout(timer);
-        entry.disconnectTimers.delete(msg.playerId);
+        entry.disconnectTimers.delete(playerId);
       }
       session.room = msg.room;
-      session.playerId = msg.playerId;
-      if (!entry.sockets.has(msg.playerId)) {
-        entry.sockets.set(msg.playerId, new Set());
+      session.playerId = playerId;
+      if (!entry.sockets.has(playerId)) {
+        entry.sockets.set(playerId, new Set());
       }
-      entry.sockets.get(msg.playerId)!.add(ws);
+      entry.sockets.get(playerId)!.add(ws);
       afterChange(entry);
       return;
     }
@@ -275,7 +284,7 @@ export function createCoupServer(opts: ServerOptions = {}) {
         game.start(me);
         break;
       case 'action':
-        if (!(msg.action in ACTIONS))
+        if (!isActionType(msg.action))
           throw new GameError('unknownAction', 'Unknown action');
         game.declareAction(me, msg.action, msg.targetId);
         break;
