@@ -44,6 +44,14 @@ export const ACTIONS: Record<ActionType, ActionDef> = {
   Exchange: {cost: 0, role: 'Ambassador', targeted: false, blockedBy: []},
 };
 
+/**
+ * Runtime guard for untrusted input. `in` would also accept inherited keys
+ * such as "constructor" or "toString", so only own keys count.
+ */
+export const isActionType = (value: unknown): value is ActionType =>
+  typeof value === 'string' &&
+  Object.prototype.hasOwnProperty.call(ACTIONS, value);
+
 export const MIN_PLAYERS = 2;
 export const MAX_PLAYERS = 10;
 export const FORCED_COUP_COINS = 10;

@@ -6,6 +6,7 @@ import {
   Continuation,
   FORCED_COUP_COINS,
   GameError,
+  isActionType,
   LogEntry,
   MAX_PLAYERS,
   MIN_PLAYERS,
@@ -365,8 +366,11 @@ export class CoupGame {
       throw new GameError('notNow', 'Not the time to act');
     if (this.turnId !== id)
       throw new GameError('notYourTurn', "It's not your turn");
+    // Validate before touching any state, so a bad request can never leave the
+    // game half-mutated.
+    if (!isActionType(type))
+      throw new GameError('unknownAction', 'Unknown action');
     const def = ACTIONS[type];
-    if (!def) throw new GameError('unknownAction', 'Unknown action');
     if (player.coins >= FORCED_COUP_COINS && type !== 'Coup') {
       throw new GameError('mustCoup', 'With 10 or more coins you must Coup');
     }

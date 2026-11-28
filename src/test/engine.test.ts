@@ -654,3 +654,21 @@ test('log entries carry translatable events and errors carry codes', () => {
     assert.equal(err.code, 'notYourTurn');
   }
 });
+
+test('declareAction rejects inherited keys without touching the state', () => {
+  const g = new CoupGame('proto', () => 0);
+  g.join('a', 'A');
+  g.join('b', 'B');
+  g.start('a');
+  const me = g.turnId!;
+  const coins = g.getPlayer(me)!.coins;
+  for (const key of ['constructor', 'toString', '__proto__', 'valueOf']) {
+    assert.throws(
+      () => g.declareAction(me, key as ActionType),
+      (e: unknown) => e instanceof GameError && e.code === 'unknownAction',
+    );
+  }
+  assert.equal(g.getPlayer(me)!.coins, coins);
+  assert.equal(g.pending, null);
+  assert.equal(g.phase.kind, 'action');
+});
